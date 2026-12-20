@@ -1,4 +1,6 @@
 import datetime
+import email.header
+import email.parser
 import importlib
 import os
 import sys
@@ -164,7 +166,9 @@ class FakeEnvelope:
         self.rcpttos = ["best@fredagscafeen.dk"] if rcpttos is None else rcpttos
         self.message = FakeMessage()
         self.from_domain = "example.com"
-        self.received_at = datetime.datetime(2026, 4, 11, 15, 0, tzinfo=datetime.timezone.utc)
+        self.received_at = datetime.datetime(
+            2026, 4, 11, 15, 0, tzinfo=datetime.timezone.utc
+        )
 
     def recipients(self):
         return [(self.rcpttos[0], self.rcpttos[0], "To")]
@@ -178,7 +182,12 @@ class ServerMonitoringTests(unittest.TestCase):
         self.forwarder.REWRITE_FROM = True
         self.forwarder.STRIP_HTML = False
         self.forwarder.api_client = Mock()
-        self.forwarder.api_client.get_spamfilter = Mock(return_value=[("fredagscafeen.dk", ".com"), ("hundichyan.com", "cheapwatches.com")])
+        self.forwarder.api_client.get_spamfilter = Mock(
+            return_value=[
+                ("fredagscafeen.dk", ".com"),
+                ("hundichyan.com", "cheapwatches.com"),
+            ]
+        )
         self.forwarder.store_failed_envelope = Mock()
         self.forwarder.fix_headers = Mock()
         self.forwarder.handle_delivery_report = Mock(return_value=False)
@@ -284,6 +293,54 @@ class ServerMonitoringTests(unittest.TestCase):
             "Rejected by DatForwarder.reject (invalid header encoding)",
         )
 
+    def envelope_with_raw_subject(self, subject_bytes):
+        envelope = FakeEnvelope(mailfrom="finance@drinx.dk")
+        header = email.parser.BytesParser().parsebytes(
+            b"Subject: " + subject_bytes + b"\n\n"
+        )["Subject"]
+        envelope.message.subject = header
+        envelope.message.header_items = Mock(return_value=[("Subject", header)])
+        envelope.message.get_all_headers = Mock(
+            side_effect=lambda name: {
+                "Subject": [header],
+                "From": ['"DRINX" <finance@drinx.dk>'],
+            }.get(name, [])
+        )
+        return envelope
+
+    def test_reject_repairs_raw_utf8_subject_header(self):
+        envelope = self.envelope_with_raw_subject(
+            b"Drinxsj\xc3\xb8beck - Leverand\xc3\xb8rservice Advisering"
+        )
+        self.forwarder.reject = self.server_module.DatForwarder.reject.__get__(
+            self.forwarder
+        )
+        self.forwarder.get_from_domain.return_value = "drinx.dk"
+        self.forwarder.api_client.get_spamfilter.return_value = (["drinx.dk"], [])
+
+        result = self.forwarder.handle_envelope(envelope, peer=("127.0.0.1", 12345))
+
+        self.assertEqual(result, "handled-by-super")
+        self.forwarder.store_failed_envelope.assert_not_called()
+        normalized_subject = envelope.message.headers["Subject"]
+        self.assertEqual(
+            str(
+                email.header.make_header(email.header.decode_header(normalized_subject))
+            ),
+            "Drinxsjøbeck - Leverandørservice Advisering",
+        )
+
+    def test_rejects_header_bytes_that_are_not_valid_utf8(self):
+        envelope = self.envelope_with_raw_subject(b"invalid \xff subject")
+        self.forwarder.reject = self.server_module.DatForwarder.reject.__get__(
+            self.forwarder
+        )
+
+        self.assertEqual(
+            self.forwarder.reject(envelope),
+            "invalid header encoding",
+        )
+
     def test_handle_envelope_reports_processed_mail_after_super_handles_it(self):
         envelope = FakeEnvelope()
         envelope.message.add_header("X-Fredagscafeen-Envelope-ID", "request-123")
@@ -293,7 +350,9 @@ class ServerMonitoringTests(unittest.TestCase):
 
         self.forwarder._forward_recipients = ["alice@example.com", "bob@example.com"]
         self.forwarder.translate_recipient = Mock(
-            side_effect=AssertionError("handle_envelope should not re-translate recipients for monitoring")
+            side_effect=AssertionError(
+                "handle_envelope should not re-translate recipients for monitoring"
+            )
         )
         self.forwarder.report_processed_mail = Mock()
 
@@ -306,12 +365,16 @@ class ServerMonitoringTests(unittest.TestCase):
             "best",
         )
 
-    def test_handle_envelope_reports_processed_mail_without_monitoring_translation(self):
+    def test_handle_envelope_reports_processed_mail_without_monitoring_translation(
+        self,
+    ):
         envelope = FakeEnvelope()
         envelope.message.add_header("X-Fredagscafeen-Envelope-ID", "request-123")
         self.forwarder._forward_recipients = ["alice@example.com"]
         self.forwarder.translate_recipient = Mock(
-            side_effect=AssertionError("monitoring should use actual forwarded recipients")
+            side_effect=AssertionError(
+                "monitoring should use actual forwarded recipients"
+            )
         )
         self.forwarder.report_processed_mail = Mock()
 

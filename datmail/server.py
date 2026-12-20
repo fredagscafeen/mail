@@ -38,7 +38,7 @@ class DatForwarder(SMTPForwarder):
     REWRITE_FROM = True
     STRIP_HTML = False
 
-    MAIL_FROM = 'mail@fredagscafeen.dk' # IT rewrites all emails to come from this to allow SES relay
+    MAIL_FROM = "mail@fredagscafeen.dk"  # IT rewrites all emails to come from this to allow SES relay
     # MIKKEL: SES only allows relaying from known senders thus we have to use @fredagscafeen.dk
     # MAIL_FROM = None
 
@@ -190,7 +190,26 @@ class DatForwarder(SMTPForwarder):
         logger.info("Failed to forward mail: %s", summary)
         return True
 
-    
+    def _normalize_unknown_header_encodings(self, message):
+        for field, header in list(message.header_items()):
+            chunks = header._chunks
+            if not any(charset == email.charset.UNKNOWN8BIT for _, charset in chunks):
+                continue
+            if len(message.get_all_headers(field)) != 1:
+                return False
+            try:
+                value = "".join(
+                    text.encode("utf-8", "surrogateescape").decode("utf-8")
+                    if charset == email.charset.UNKNOWN8BIT
+                    else text
+                    for text, charset in chunks
+                )
+            except (UnicodeDecodeError, UnicodeEncodeError):
+                return False
+            message.set_unique_header(
+                field, email.header.Header(value, "utf-8").encode()
+            )
+        return True
 
     def reject(self, envelope):
         # Reject delivery status notifications not sent to admin@
@@ -214,14 +233,8 @@ class DatForwarder(SMTPForwarder):
         if to_admin and delivery_status_subject:
             return "Subject looks like a DSN"
 
-        # Reject if a header is not encoded properly
-        header_items = envelope.message.header_items()
-        headers = [header for field, header in header_items]
-        chunks = sum((header._chunks for header in headers), [])
-        any_unknown = any(
-            charset == email.charset.UNKNOWN8BIT for string, charset in chunks
-        )
-        if any_unknown:
+        # Recover raw UTF-8 headers; reject bytes that cannot be decoded safely.
+        if not self._normalize_unknown_header_encodings(envelope.message):
             return "invalid header encoding"
 
         if envelope.mailfrom == "<>":
@@ -398,12 +411,11 @@ class DatForwarder(SMTPForwarder):
         from_header = str(from_header) if from_header else ""
         from_domain_mo = re.search(r"@([^ \t\n>]+)", from_header)
         if from_domain_mo:
-            
+
             # Fix bug where domain is extracted with trailing quote, e.g., "example.com" -> example.com"
             from_domain_without_quotes = from_domain_mo.group(1).rstrip('"')
 
             return from_domain_without_quotes
-    
 
     def strict_dmarc_policy(self, envelope):
         if envelope.from_domain:
@@ -412,7 +424,9 @@ class DatForwarder(SMTPForwarder):
     def translate_recipient(self, rcptto):
         name, domain = rcptto.split("@")
 
-        recipients, origin = datmail.address.translate_recipient(name, list_group_origins=True)
+        recipients, origin = datmail.address.translate_recipient(
+            name, list_group_origins=True
+        )
         if not recipients:
             logger.info("Invalid recipient: %s resolved to an empty list", name)
             raise InvalidRecipient(rcptto)
@@ -433,17 +447,21 @@ class DatForwarder(SMTPForwarder):
             # Override internal-only if internal mail sender
             if f"@{self.DOMAIN}" in sender_email:
                 return True
-            
+
             try:
-                list_info = self.api_client.get_mailinglist_info(list_name)  # Check if list exists and is internal-only
+                list_info = self.api_client.get_mailinglist_info(
+                    list_name
+                )  # Check if list exists and is internal-only
             except Exception:
                 logger.exception(f"Error fetching mailing list info for {list_name}")
                 return True  # Allow if we cannot fetch list info
-            
+
             if list_info.get("isOnlyInternal") and list_info.get("members"):
                 # List is internal-only, check if sender is a member
                 members = list_info.get("members", [])
-                return sender_email.lower() in [m.get("email", "").lower() for m in members]
+                return sender_email.lower() in [
+                    m.get("email", "").lower() for m in members
+                ]
             else:
                 return True  # Not an internal-only list
         except Exception:
@@ -516,7 +534,7 @@ class DatForwarder(SMTPForwarder):
             addresses = email.utils.getaddresses([from_header])
             if not addresses or not addresses[0][1]:
                 return email_utils.extract_original_sender(envelope.mailfrom)
-            
+
             display_name, email_addr = addresses[0]
 
             decoded_name_parts = email.header.decode_header(display_name)
@@ -524,18 +542,17 @@ class DatForwarder(SMTPForwarder):
             for part, encoding in decoded_name_parts:
                 if isinstance(part, bytes):
                     # Decode bytes to string using the specified encoding (or utf-8)
-                    decoded_name += part.decode(encoding or 'utf-8')
+                    decoded_name += part.decode(encoding or "utf-8")
                 else:
                     decoded_name += part
-            
+
             # Return the clean email address (what you wanted in the DB)
-            # Note: If you want to store the "Name <email>" format in your DB, 
+            # Note: If you want to store the "Name <email>" format in your DB,
             # you can return f"{decoded_name.strip()} <{email_addr}>"
             return decoded_name.strip(), email_addr
         except Exception:
             logger.exception("Error parsing From header")
         return envelope.mailfrom
-
 
     def get_from_header(self, envelope, group):
         orig_from = envelope.message.get_header("From")
@@ -598,7 +615,10 @@ class DatForwarder(SMTPForwarder):
             self.forward_to_admin(envelope, str_data, tb)
 
     def forward_to_admin(self, envelope, str_data, tb):
-        admin_emails, _ = datmail.address.get_admin_emails() # Fallback in case of django API failure
+        (
+            admin_emails,
+            _,
+        ) = datmail.address.get_admin_emails()  # Fallback in case of django API failure
 
         sender = recipient = f"admin@{self.DOMAIN}"
 
@@ -659,13 +679,13 @@ class DatForwarder(SMTPForwarder):
     def report_processed_mail(self, envelope, expanded_recipients, mailing_list_name):
         if self.api_client is None:
             return
-        
+
         address = self.get_message_sender(envelope)
         if isinstance(address, tuple) and len(address) == 2:
             sender = f"%s <%s>" % (address[0], address[1])
         elif isinstance(address, str):
             sender = address
-        else:            
+        else:
             sender = str(address)
 
         payload = {
@@ -688,13 +708,13 @@ class DatForwarder(SMTPForwarder):
     def report_dropped_mail(self, envelope, reason):
         if self.api_client is None:
             return
-        
+
         address = self.get_message_sender(envelope)
         if isinstance(address, tuple) and len(address) == 2:
             sender = f"%s <%s>" % (address[0], address[1])
         elif isinstance(address, str):
             sender = address
-        else:            
+        else:
             sender = str(address)
 
         payload = {
@@ -732,7 +752,7 @@ class DatForwarder(SMTPForwarder):
         gen = BytesGenerator(out)
         gen.flatten(message.message)
         return out.getvalue()
-    
+
     def store_envelope(self, envelope):
         """Store the raw email in S3 for archival."""
         try:
