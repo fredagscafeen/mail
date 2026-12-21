@@ -215,6 +215,7 @@ class ServerMonitoringTests(unittest.TestCase):
     def test_report_processed_mail_posts_expected_payload(self):
         envelope = FakeEnvelope()
         envelope.message.add_header("X-Fredagscafeen-Envelope-ID", "request-123")
+        envelope.message.subject = email.header.Header("Subject")
 
         self.forwarder.report_processed_mail(
             envelope,
@@ -240,6 +241,7 @@ class ServerMonitoringTests(unittest.TestCase):
     def test_report_dropped_mail_posts_reason_without_expanded_recipients(self):
         envelope = FakeEnvelope()
         envelope.message.add_header("X-Fredagscafeen-Envelope-ID", "request-123")
+        envelope.message.subject = email.header.Header("Subject")
 
         self.forwarder.report_dropped_mail(envelope, "spam filter triggered")
 
