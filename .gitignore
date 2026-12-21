@@ -9,3 +9,4 @@ __pycache__
 *.pyc
 /insane
 .worktrees/
+*.DS_Store
